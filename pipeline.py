@@ -137,7 +137,7 @@ def run(days: int, out: str, use_sentiment: bool = True, mock_sentiment: bool = 
                         score = 0.0
                     else:
                         try:
-                            sent = finbert_infer(content)
+                            sent = finbert_infer(content[:1800])
                             label = sent["label"]
                             score = sent["score"]
                         except Exception as e:
