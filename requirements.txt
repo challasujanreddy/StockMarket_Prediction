@@ -8,4 +8,15 @@ tqdm==4.66.5
 orjson==3.10.7
 spacy
 nltk
-praw 
+praw
+pandas
+numpy
+transformers
+scikit-learn
+yfinance
+redis
+nest_asyncio
+matplotlib
+seaborn
+huggingface_hub
+lxml

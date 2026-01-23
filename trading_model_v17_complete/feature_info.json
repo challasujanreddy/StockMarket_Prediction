@@ -1,0 +1,19 @@
+{
+  "num_features": 49,
+  "seq_len": 60,
+  "exclude_columns": [
+    "symbol",
+    "target_class",
+    "future_return",
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Volume",
+    "Dividends",
+    "Stock Splits",
+    "Capital Gains"
+  ],
+  "scaler_type": "RobustScaler",
+  "note": "Features are created by FeatureEngineer class"
+}

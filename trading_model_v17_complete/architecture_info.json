@@ -1,0 +1,21 @@
+{
+  "model_name": "TradingModel V17.1",
+  "components": {
+    "input_projection": "Linear \u2192 LayerNorm \u2192 GELU \u2192 Dropout",
+    "cnn_path": [
+      "ResidualBlock (kernel=3) + SqueezeExcite",
+      "ResidualBlock (kernel=5) + SqueezeExcite",
+      "ResidualBlock (kernel=7) + SqueezeExcite"
+    ],
+    "lstm_path": "BiLSTM (4 layers, hidden=192\u00d72)",
+    "transformer_path": "TransformerEncoder (2 layers, 8 heads)",
+    "fusion": "CrossAttention (8 heads)",
+    "classifier": "FC(1152\u2192384\u2192192\u21923) + Temperature Scaling"
+  },
+  "parameters_info": {
+    "total_parameters": 12906148,
+    "note": "As shown in model summary output"
+  },
+  "pytorch_version": "2.6.0+cu124",
+  "scaler_type": "RobustScaler"
+}

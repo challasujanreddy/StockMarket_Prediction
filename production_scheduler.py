@@ -1,90 +1,103 @@
 import schedule
 import time
 import logging
+import sys
+import subprocess
 import os
 from datetime import datetime
-from optimized_sentiment_pipeline import OptimizedSentimentPipeline
 
-# Setup logging
+# --- LOGGING SETUP ---
 os.makedirs('logs', exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('logs/sentiment_hourly.log'),
-        logging.StreamHandler()
+        logging.FileHandler('logs/scheduler.log'),
+        logging.StreamHandler(sys.stdout)
     ]
 )
+logger = logging.getLogger("SCHEDULER")
 
-class ProductionScheduler:
-    """Production-ready hourly scheduler with error handling"""
-    
-    def __init__(self):
-        self.pipeline = OptimizedSentimentPipeline(
-            use_cache=True,
-            batch_size=64
-        )
-        self.consecutive_failures = 0
-        self.max_failures = 3
-    
-    def run_hourly_job(self):
-        """Run hourly sentiment analysis with error handling"""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def run_sentiment_task():
+    """Runs the sentiment pipeline for the last 4 hours (0.17 days)"""
+    logger.info("------------------------------------------------")
+    logger.info("📡 STARTING HOURLY SENTIMENT COLLECTION")
+    try:
+        # We run it as a subprocess to keep memory clean
+        # --days 0.2 covers the last ~5 hours to ensure we don't miss anything
+        cmd = [sys.executable, "optimized_sentiment_pipeline.py", "--days", "0.2"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
         
-        logging.info(f"\n{'='*70}")
-        logging.info(f"🚀 HOURLY JOB START - {timestamp}")
-        logging.info(f"{'='*70}")
-        
-        try:
-            # Run pipeline (last 4 hours of data)
-            result = self.pipeline.run_hourly(days_back=0.167)
+        if result.returncode == 0:
+            logger.info("✅ Sentiment Pipeline Finished Successfully")
+            # Optional: Log the last few lines of output
+            lines = result.stdout.strip().split('\n')
+            if lines:
+                logger.info(f"   Output: {lines[-1]}")
+            return True
+        else:
+            logger.error("❌ Sentiment Pipeline Failed")
+            logger.error(result.stderr)
+            return False
             
-            if result and result['embeddings'] is not None:
-                n_tickers = len(result['embeddings'])
-                logging.info(f"✅ SUCCESS: Generated {n_tickers} embeddings")
-                
-                # Reset failure counter
-                self.consecutive_failures = 0
-                
-                # Optional: Upload to cloud storage for Kaggle access
-                # self._upload_to_cloud(result['files'])
-                
-                # Optional: Trigger technical model
-                # self._trigger_technical_model(result['files']['latest'])
-                
-            else:
-                logging.warning("⚠️ Pipeline returned no results")
-                self.consecutive_failures += 1
-        
-        except Exception as e:
-            logging.error(f"❌ Pipeline error: {e}", exc_info=True)
-            self.consecutive_failures += 1
-        
-        # Check failure threshold
-        if self.consecutive_failures >= self.max_failures:
-            logging.critical(f"🚨 {self.consecutive_failures} consecutive failures! Alerting...")
-            # self._send_alert()
-        
-        logging.info(f"{'='*70}\n")
-    
-    def start(self):
-        """Start the scheduler"""
-        logging.info("🚀 Starting Production Scheduler")
-        logging.info("⏰ Schedule: Every hour")
-        logging.info(f"📊 Output: 256D embeddings for PATH 3 fusion")
-        
-        # Run immediately
-        self.run_hourly_job()
-        
-        # Schedule hourly runs
-        schedule.every(1).hours.do(self.run_hourly_job)
-        
-        # Keep running
-        while True:
-            schedule.run_pending()
-            time.sleep(60)
+    except Exception as e:
+        logger.error(f"❌ Execution Error: {e}")
+        return False
 
+def run_fusion_task():
+    """Runs the Fusion Trading System to generate signals"""
+    logger.info("🧠 STARTING FUSION PREDICTION")
+    try:
+        cmd = [sys.executable, "fusion_trading_system.py"]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        
+        if result.returncode == 0:
+            logger.info("✅ Fusion System Finished Successfully")
+            
+            # Print the table to the scheduler log
+            output_lines = result.stdout.split('\n')
+            table_start = False
+            for line in output_lines:
+                if "TICKER" in line: table_start = True
+                if table_start:
+                    logger.info(line)
+                    
+            logger.info("💾 Signals saved to data/ folder")
+        else:
+            logger.error("❌ Fusion System Failed")
+            logger.error(result.stderr)
+            
+    except Exception as e:
+        logger.error(f"❌ Execution Error: {e}")
+
+def job_cycle():
+    """The Main Hourly Job"""
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    logger.info(f"\n🚀 JOB START: {timestamp}")
+    
+    # 1. Run Sentiment (Get the News)
+    # We ignore the return value; even if news fails, we want to run Technicals
+    run_sentiment_task()
+    
+    # 2. Run Fusion (Get the Prediction)
+    run_fusion_task()
+    
+    logger.info(f"💤 JOB COMPLETE. Waiting for next hour...\n")
+
+def start_scheduler():
+    logger.info("🕒 SCHEDULER INITIALIZED")
+    logger.info("   - Task: Sentiment + Fusion")
+    logger.info("   - Interval: Every 1 Hour")
+    
+    # Run once immediately on startup so you don't have to wait an hour to see if it works
+    job_cycle()
+    
+    # Schedule execution every hour at minute 00
+    schedule.every().hour.at(":00").do(job_cycle)
+    
+    while True:
+        schedule.run_pending()
+        time.sleep(60)
 
 if __name__ == "__main__":
-    scheduler = ProductionScheduler()
-    scheduler.start()
+    start_scheduler()

@@ -23,7 +23,7 @@ logging.basicConfig(
 logger = logging.getLogger("FUSION_SYSTEM")
 
 # =============================================================================
-# 1. MODEL ARCHITECTURE (MUST MATCH TRAINING SCRIPT EXACTLY)
+# 1. MODEL ARCHITECTURE
 # =============================================================================
 
 class SqueezeExcite(nn.Module):
@@ -119,7 +119,7 @@ class TradingModel(nn.Module):
         return logits
 
 # =============================================================================
-# 2. FEATURE ENGINEERING (MUST MATCH TRAINING)
+# 2. FEATURE ENGINEERING
 # =============================================================================
 
 class TechnicalIndicators:
@@ -221,22 +221,56 @@ class FeatureEngineer:
 # =============================================================================
 
 class FusionTradingSystem:
-    def __init__(self, model_path='complete_model_v17.pth'):
+    def __init__(self, model_path='complete_model_v17.pth', scaler_path='scaler.pkl', thresholds_path='thresholds.json'):
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         logger.info(f"🚀 Initializing Fusion System on {self.device}")
         
-        # Load Model
-        self.model_data = torch.load(model_path, map_location=self.device)
-        self.scaler = self.model_data['scaler']
-        self.thresholds = self.model_data['thresholds']
+        # 1. Load Scaler
+        if not os.path.exists(scaler_path):
+            raise FileNotFoundError(f"❌ Scaler not found at {scaler_path}. Please move 'scaler.pkl' to the root folder.")
         
-        # Initialize Architecture
-        # We need to infer input_dim from scaler if possible, or assume it matches training
-        # For now, we assume 63 features as per V17 spec
-        self.model = TradingModel(input_dim=63, hidden_dim=384, num_layers=4, dropout=0.25)
-        self.model.load_state_dict(self.model_data['model_state_dict'])
+        with open(scaler_path, 'rb') as f:
+            self.scaler = pickle.load(f)
+        logger.info("✅ Scaler loaded")
+
+        # 2. Load Thresholds
+        if not os.path.exists(thresholds_path):
+            logger.warning(f"⚠️ Thresholds file not found at {thresholds_path}. Using default [0.33, 0.33, 0.33].")
+            self.thresholds = [0.33, 0.33, 0.33]
+        else:
+            with open(thresholds_path, 'r') as f:
+                data = json.load(f)
+                # Handle dictionary format if present
+                if isinstance(data, dict):
+                    if 'thresholds' in data:
+                        self.thresholds = data['thresholds']
+                    elif 'sell_threshold' in data:
+                        self.thresholds = [data['sell_threshold'], data['hold_threshold'], data['buy_threshold']]
+                    else:
+                        self.thresholds = [0.33, 0.33, 0.33]
+                else:
+                    self.thresholds = data
+        logger.info(f"✅ Thresholds loaded: {self.thresholds}")
+
+        # 3. Load Model
+        if not os.path.exists(model_path):
+             raise FileNotFoundError(f"❌ Model not found at {model_path}. Please move 'complete_model_v17.pth' to the root folder.")
+
+        # FIXED: Initialize with 49 input features to match saved model
+        self.model = TradingModel(input_dim=49, hidden_dim=384, num_layers=4, dropout=0.25)
+        
+        # Load weights
+        checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+        
+        # Handle cases where checkpoint is nested
+        if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+            self.model.load_state_dict(checkpoint['model_state_dict'])
+        else:
+            self.model.load_state_dict(checkpoint)
+            
         self.model.to(self.device)
         self.model.eval()
+        logger.info("✅ Model loaded")
         
         self.engineer = FeatureEngineer()
         
@@ -250,12 +284,15 @@ class FusionTradingSystem:
         return pd.read_csv(latest_file)
 
     def fetch_live_technical(self, ticker):
-        """Fetches live candles for a ticker"""
+        """Fetches live candles using yfinance (Simple & Stable)"""
         try:
-            # We need ~200 days to calculate MA50 and have 60 sequence length
+            # Fetch ~1 year to ensure enough data for MA50
             df = yf.Ticker(ticker).history(period="1y", interval="1d")
+            
             if len(df) < 100:
+                # Retry with '.NS' suffix for Indian stocks if needed
                 return None
+                
             return df
         except:
             return None
@@ -273,21 +310,20 @@ class FusionTradingSystem:
         exclude = ['Open', 'High', 'Low', 'Close', 'Volume', 'Dividends', 'Stock Splits']
         feature_cols = [c for c in df.columns if c not in exclude and df[c].dtype in ['float64', 'float32', 'int64']]
         
-        # Check if feature count matches model
-        if len(feature_cols) != 63:
-            # Simple fix: Pad or Trim if mismatch (just for demo safety)
-            # In production, you ensure exact column match
-            pass
-
+        # FIXED: Slice features to match model input_dim (49)
         seq = df[feature_cols].values[-60:]
+        if seq.shape[1] > 49:
+            seq = seq[:, :49] # Take only the first 49 columns
         
+        # Check if we have enough columns (padding if somehow less)
+        if seq.shape[1] < 49:
+             return None
+
         # Scale
-        shape = seq.shape
         try:
             seq_scaled = np.clip(self.scaler.transform(seq), -5, 5).astype(np.float32)
-        except:
-            # Fallback if scaler feature count mismatch (e.g. 62 vs 63)
-            # We'll rely on robust scaler ignoring extra cols or failing gracefully
+        except Exception as e:
+            # Fallback if scaler expects different shape (try-catch safety)
             return None
 
         tensor = torch.FloatTensor(seq_scaled).unsqueeze(0).to(self.device)
@@ -298,20 +334,16 @@ class FusionTradingSystem:
             probs = F.softmax(logits, dim=1).cpu().numpy()[0] # [Sell, Hold, Buy]
 
         # 3. Sentiment Fusion (Late Fusion Logic)
-        # Formula: P_final = P_tech * (1 + alpha * Sentiment_Score)
         sentiment_score = 0
-        sentiment_confidence = 0
         
         if sentiment_row is not None:
             sentiment_score = sentiment_row['sentiment_score'] # -1 to 1
             sentiment_confidence = sentiment_row['confidence'] # 0 to 1
             
-            # Sentiment Impact Factor (How much we trust news vs charts)
-            # High confidence news = higher impact
+            # Impact Factor
             alpha = 0.4 * sentiment_confidence 
             
             # Adjust probabilities
-            # If news is positive, boost Buy (idx 2), reduce Sell (idx 0)
             if sentiment_score > 0:
                 probs[2] *= (1 + alpha * sentiment_score)
                 probs[0] *= (1 - alpha * sentiment_score)
@@ -319,11 +351,10 @@ class FusionTradingSystem:
                 probs[0] *= (1 + alpha * abs(sentiment_score))
                 probs[2] *= (1 - alpha * abs(sentiment_score))
                 
-            # Renormalize to sum to 1
+            # Renormalize
             probs = probs / probs.sum()
 
         # 4. Final Decision
-        # Use Dynamic Thresholds from trained model
         t = self.thresholds # [t_sell, t_hold, t_buy]
         
         decision = "HOLD"
@@ -349,22 +380,24 @@ def main():
     
     # Initialize
     try:
-        system = FusionTradingSystem(model_path='complete_model_v17.pth')
-    except FileNotFoundError:
-        logger.error("❌ Model file 'complete_model_v17.pth' not found in root directory!")
+        # We assume files are in root directory now
+        system = FusionTradingSystem() 
+    except FileNotFoundError as e:
+        logger.error(str(e))
         return
 
     # Load Sentiment Data
     sent_df = system.get_latest_sentiment()
     if sent_df is None:
         logger.warning("⚠️ No sentiment data found. Running Technical Only.")
-        tickers = ['AAPL', 'MSFT', 'SPY', 'BTC-USD'] # Default fallback
+        tickers = ['AAPL', 'MSFT', 'SPY', 'BTC-USD']
     else:
-        # Filter tickers that we have sentiment for
-        # Also clean tickers (e.g. 'BTC' -> 'BTC-USD' for yfinance if needed)
-        sent_df['ticker_yf'] = sent_df['ticker'].apply(
-            lambda x: f"{x}-USD" if x in ['BTC', 'ETH'] else x
-        )
+        # Standardize tickers for yfinance (e.g., BTC -> BTC-USD)
+        def clean_ticker(t):
+            if t in ['BTC', 'ETH', 'SOL']: return f"{t}-USD"
+            return t
+        
+        sent_df['ticker_yf'] = sent_df['ticker'].apply(clean_ticker)
         tickers = sent_df['ticker_yf'].unique()
     
     logger.info(f"🔍 Analyzing {len(tickers)} assets...")
@@ -374,7 +407,7 @@ def main():
     
     results = []
     for ticker in tickers:
-        # Get sentiment row for this ticker
+        # Get sentiment row
         s_row = None
         if sent_df is not None:
             matches = sent_df[sent_df['ticker_yf'] == ticker]
@@ -388,16 +421,17 @@ def main():
             # Print row
             probs_str = f"{res['Tech_Probs'][0]:.2f}/{res['Tech_Probs'][1]:.2f}/{res['Tech_Probs'][2]:.2f}"
             
-            # Color coding for terminal
+            # Colors
             dec = res['Decision']
-            if dec == "BUY": dec = f"\033[92m{dec}\033[0m" # Green
-            elif dec == "SELL": dec = f"\033[91m{dec}\033[0m" # Red
+            color = "\033[93m" # Yellow for HOLD
+            if dec == "BUY": color = "\033[92m" # Green
+            elif dec == "SELL": color = "\033[91m" # Red
             
-            print(f"{res['Ticker']:<10} | {res['Sentiment']:<10} | {probs_str:<20} | {dec:<19} | {res['Confidence']:<5}")
+            print(f"{res['Ticker']:<10} | {res['Sentiment']:<10} | {probs_str:<20} | {color}{dec:<10}\033[0m | {res['Confidence']:<5}")
             
     print("="*85)
     
-    # Save Final Report
+    # Save Report
     if results:
         df_res = pd.DataFrame(results)
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')

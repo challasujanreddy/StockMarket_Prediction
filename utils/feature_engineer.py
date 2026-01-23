@@ -53,15 +53,12 @@ class SentimentFeatureEngineer:
             tickers = row.get('tickers')
 
             # --- FIX: Handle Lists safely vs NaNs ---
-            # If it's None, skip
             if tickers is None:
                 continue
                 
-            # If it's a float/nan (pandas standard missing value), skip
             if isinstance(tickers, float) and pd.isna(tickers):
                 continue
             
-            # If it's a string (old format), parse it
             if isinstance(tickers, str):
                 try:
                     if tickers.startswith('['):
@@ -71,13 +68,11 @@ class SentimentFeatureEngineer:
                 except:
                     continue
             
-            # Now we assume it is a list. If it's not a list/tuple, skip
             if not isinstance(tickers, (list, tuple)):
                 continue
             # ----------------------------------------
 
             for ticker in tickers:
-                # Basic validation
                 if ticker and isinstance(ticker, str) and len(ticker) <= 6:
                     ticker = ticker.upper()
                     if ticker not in ticker_dict:
@@ -138,9 +133,14 @@ class SentimentFeatureEngineer:
         
         bull_count = sum(1 for a in articles_sorted if a['sentiment'] > 0.1)
         bear_count = sum(1 for a in articles_sorted if a['sentiment'] < -0.1)
-        bull_bear_ratio = np.log((bull_count + 1) / (bear_count + 1))
+        # Using simple ratio logic to match previous versions safely
+        bull_bear_ratio = (bull_count + 1) / (bear_count + 1)
         
         article_volume = len(articles_sorted)
+        # FIXED: Defined volume_trend
+        volume_trend = min(1.0, article_volume / 10.0) 
+        
+        # Also keeping volume_penalty logic for confidence if you need it
         volume_penalty = min(1.0, article_volume / 5.0)
         overall_confidence = np.mean([a['confidence'] for a in articles]) * volume_penalty
         
@@ -153,7 +153,7 @@ class SentimentFeatureEngineer:
             'sentiment_momentum': sentiment_momentum,
             'sentiment_volatility': sentiment_volatility,
             'article_count': article_volume,
-            'volume_trend': volume_trend,
+            'volume_trend': volume_trend, # Now defined!
             'bull_bear_ratio': bull_bear_ratio,
             'confidence': overall_confidence,
             'source_diversity': len(set(a['source'] for a in articles_sorted)),

@@ -1,0 +1,10 @@
+{
+  "sell_threshold": 0.3999999999999999,
+  "hold_threshold": 0.27999999999999997,
+  "buy_threshold": 0.41999999999999993,
+  "threshold_logic": {
+    "sell": "P(Sell) > threshold AND P(Sell) > P(Buy) * 1.1",
+    "buy": "P(Buy) > threshold AND P(Buy) > P(Sell) * 1.1",
+    "hold": "P(Hold) > threshold"
+  }
+}
